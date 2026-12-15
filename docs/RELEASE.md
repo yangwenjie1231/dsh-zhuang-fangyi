@@ -21,7 +21,8 @@
 - ✅ 无安装期脚本（`preinstall`/`install`/`postinstall`/`prepare` 都没有）→ 不需要 `allowBuilds` 授权
 - ✅ `LICENSE` 文件（MIT，含素材权利说明指向 `ASSETS-NOTICE.md`）
 - ✅ `dshWorkshop` 清单（`omdsh-workshop-package/v1`，权限逐条有真实证据）
-- ✅ `dsh.engines.dsh = >=0.2.0-rc.2`（只声明实测过的版本，不猜）
+- ✅ `dsh.engines.dsh = >=0.2.0-rc.2`（只声明实测过的版本，不猜；
+      0.3.0-rc.2 已实测并通过，见 `dshWorkshop.compatibility.dshVersions`）
 - ✅ `files` 白名单（含 `LICENSE`）
 - ✅ CI（语法 + 对比度 + 无头测试 + 清单自检）
 - ✅ `tools/check-manifest.mjs` 自检（38 项，防「声明与事实脱节」）
@@ -100,6 +101,6 @@
 ```powershell
 node tools/check-manifest.mjs    # 发行清单与仓库事实一致性（38 项）
 node src/contrast.js             # 392 对比度 + 672 色相扫描
-node tools/test-client.mjs       # 1091 无头测试（无 Edge 的环境 1026 项）
+node tools/test-client.mjs       # 1283 无头测试（无 Edge 的环境约 1195 项）
 .\tools\package.ps1              # 打 ZIP（含 SHA256SUMS + 构建标记）
 ```

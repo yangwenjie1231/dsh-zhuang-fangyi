@@ -795,20 +795,35 @@ export function structureCss () {
      *
      * ⚠️ 类名**不能猜**：这一族的本地名是 `add` / `del` / `context`，
      * 写成 `[class*="code-diff"]` 一条都命中不了（第一版就是这么写的，白改）。
-     * 这里用**语义锚点**定位：`[data-code-block-content]`（官方给代码块内容打的）
-     * 之下的增删行 —— 再把文字拉回最高对比的 `label-primary`。
+     * 这里用**语义锚点**定位，再把文字拉回最高对比的 `label-primary`。
+     *
+     * ── 两代锚点（0.3.0-rc.2 实测）──────────────────────────────────────
+     *
+     *   ≤0.2.3：增删行挂在 `[data-code-block-content]`（CodeBlock 的内容层）下，
+     *           类名形如 `_add_17vb8_48` → `[class*="_add_"]` 命中；
+     *   0.3.0：diff 独立成 `DiffBlock`（`dsh-client-ui-primitives`），根元素带
+     *           `data-diff=""`，行类名形如 `VIGPSq_add` → **`_add_` 匹配不到**
+     *           （下划线只在前面），必须用 `[class*="_add"]`。
+     *
+     * 两个锚点都写、两种类名形态都覆盖：旧壳继续命中，新壳也命中，
+     * 而且都不依赖哈希前缀。
      *
      * 行首那个 `+` / `-` 是 `::before` 的 `content`，跟着 `color` 走，所以也会
      * 一起变成前景色：**增删的区分改由底色承担**（浅绿 / 浅红），语义不丢。
      */
     'body[data-zf-theme] [data-code-block-content] [class*="_add_"],',
     'body[data-zf-theme] [data-code-block-content] [class*="_del_"],',
-    'body[data-zf-theme] [data-code-block-content] [class*="_context_"]{',
+    'body[data-zf-theme] [data-code-block-content] [class*="_context_"],',
+    'body[data-zf-theme] [data-diff] [class*="_add"],',
+    'body[data-zf-theme] [data-diff] [class*="_del"],',
+    'body[data-zf-theme] [data-diff] [class*="_context"]{',
     '  color:var(--dsw-alias-label-primary);',
     '}',
     // 行上的语法高亮色在浅色调底上会糊成一片 → 退回前景色（宁可少一层语法色）
     'body[data-zf-theme] [data-code-block-content] [class*="_add_"] [class*="shiki"],',
-    'body[data-zf-theme] [data-code-block-content] [class*="_del_"] [class*="shiki"]{',
+    'body[data-zf-theme] [data-code-block-content] [class*="_del_"] [class*="shiki"],',
+    'body[data-zf-theme] [data-diff] [class*="_add"] [class*="shiki"],',
+    'body[data-zf-theme] [data-diff] [class*="_del"] [class*="shiki"]{',
     '  color:var(--dsw-alias-label-primary);',
     '  --shiki-token-keyword:var(--dsw-alias-label-primary);',
     '  --shiki-token-string:var(--dsw-alias-label-primary);',

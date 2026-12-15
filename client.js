@@ -1382,9 +1382,18 @@ window.__ModuleLoader__.load({
      *   1. **语义 `data-*` 锚点**（最稳）—— 桌面壳暴露 456 个，如
      *      `[data-rightbar-col]`、`[data-chat-flow-kind]`、`[data-composer-card]`。
      *      这些是外壳给 React 组件打的，跨版本稳定。
-     *   2. **`data-plugin-css` 反查哈希**（次稳）—— 外壳为每个 CSS Module 插入
-     *      `style[data-plugin-css="<包名>/模块名.module.css"]`，其 textContent 里就是
-     *      该模块**当前生效**的真实类名，正则提取即可，无需猜哈希。
+     *   2. **样式表反查哈希**（次稳）—— 外壳为每个 CSS Module 插入一个 `<style>`，
+     *      其 textContent 里就是该模块**当前生效**的真实类名，正则提取即可，
+     *      无需猜哈希。标签属性跨版本换过一次（0.3.0-rc.2 实测）：
+     *
+     *        DSH ≥0.2.2-rc.2  `<style data-plugin="<包名>" data-path="src/…/Name.module.css">`
+     *        DSH ≤0.2.2-rc.1  `<style data-plugin-css="<包名>/Name.module.css">`
+     *
+     *      新版只有前者、全安装搜 `data-plugin-css` 零命中 —— 只认旧属性会让
+     *      `makeModuleClass` 永远返回 null → 中栏根元素的 `data-zf-content`
+     *      打不上 → `ConversationRoot` 的 `background:var(--dsw-alias-bg-base)`
+     *      整块盖住壁纸（0.12.1 在 0.3.0-rc.2 上的实测：中栏纯色
+     *      rgb(22,21,21) = sand 预设暗色档的 bg-base #161515）。
      *      这一招学自 Mornye-Observation-Skin。
      *   3. **`[class*="_后缀"]` 兜底** —— 样式表里用这一条保证**首帧**
      *      （JS 还没跑）就有正确样式。
@@ -1400,8 +1409,12 @@ window.__ModuleLoader__.load({
      * 反查 CSS Module 的真实类名。
      *
      * 外壳的类名形如 `Hash_part`，`Hash` 由 CSS 内容决定、跨版本会变；
-     * 而 `<style data-plugin-css=".../AppFrame.module.css">` 的文本里就是
-     * 该模块的全部规则，所以能读出**当前生效**的哈希。
+     * 样式表标签的文本里就是该模块的全部规则，所以能读出**当前生效**的哈希。
+     *
+     * 两种标签形态（见上方定位手段第 2 条）：
+     *   · 新形态 `style[data-plugin][data-path$="/Name.module.css"]`（0.2.2-rc.2+）
+     *   · 旧形态 `style[data-plugin-css$="/Name.module.css"]`（≤0.2.2-rc.1）
+     * 先认新、再回落旧 —— 两个时代的外壳都能自愈。
      *
      * 两个坑：
      *   · 类名可能以转义数字开头（如 `_7yHdaG_row`），CSS 里写作 `\37 yHdaG`，
@@ -1415,7 +1428,11 @@ window.__ModuleLoader__.load({
         if (cache.has(key)) return cache.get(key)
         let tag = null
         try {
-          tag = doc.querySelector(`style[data-plugin-css$="/${name}.module.css"]`)
+          // DSH ≥0.2.2-rc.2：renderer 的 DocumentStyles 安装的标签
+          // （data-plugin 是所属包名，data-path 是包内样式路径）。
+          tag = doc.querySelector(`style[data-path$="/${name}.module.css"]`) ??
+            // 旧 DSH（≤0.2.2-rc.1）：data-plugin-css="<包名>/<模块>.module.css"。
+            doc.querySelector(`style[data-plugin-css$="/${name}.module.css"]`)
         } catch { /* name 含特殊字符 */ }
         if (tag === null || tag === undefined) return null
         const text = String(tag.textContent ?? '')
@@ -1532,9 +1549,22 @@ window.__ModuleLoader__.load({
      *
      * 上下文占比取**最后一个**百分数（缓存命中是第一个被锚定的）——
      * 只有出现 ≥2 个百分数才认定，宁缺勿错。
+     *
+     * ── 0.3.0-rc.2 起统计行拆成了「药丸」（实测）───────────────────────
+     *
+     * 旧壳把六个读数画在**一条** `[data-composer-stats]` 里；新壳
+     * （`dsh-client-ui-chat` 的 StatsPills）把它们拆成 `conversation.composer.dock`
+     * 里的**多个** `[data-composer-stat="activity|usage"]`，上下文占比则移到了
+     * 独立的 `ContextMeter`（`[data-composer-dock]` 里的一个 `button[aria-label]`，
+     * 没有 `data-*` 锚点）。`data-composer-stats` 在新壳里**零命中**。
+     *
+     * 所以这里按「先旧后新」拼出同一形状的文本：
+     *   `2 轮 56 步 · 17 tok/s · 5.8M tok · 缓存命中 78% · 21%`
+     * 分隔符用 ` · ` 只是为了可读性 —— 下面的正则本来就把分隔当可选项，
+     * 所以新壳 `sep` 是 `<span>·</span>`（textContent 里没有空格）也照样解析。
      */
     function readStats (doc) {
-      const text = doc.querySelector('[data-composer-stats]')?.textContent ?? ''
+      const text = statsText(doc)
       const counts = text.match(/(\d+)\s*(?:轮|turns?)\s*(?:[·&]\s*)?(\d+)\s*(?:步|steps?)/i)
       const cache = text.match(/(?:缓存命中|Cache hit)\s*(\d+(?:\.\d+)?)%/i)
       const rate = text.match(/(\d+(?:\.\d+)?)\s*tok\s*\/\s*s/i)
@@ -1549,6 +1579,54 @@ window.__ModuleLoader__.load({
         tokens: total ? `${total[1]}${total[2]}` : '—',
         context: context !== null ? `${context}%` : '—'
       }
+    }
+
+    /**
+     * 把外壳画出来的统计文字拼成一条（`readStats` 的唯一取数入口）。
+     *
+     * 两代壳都覆盖：
+     *   · 旧壳（≤0.2.3-alpha.x）：一条 `[data-composer-stats]`；
+     *   · 新壳（0.3.0-rc.2 实测）：`[data-composer-stat]` 药丸 × N + 上下文环。
+     *
+     * 为什么不把两者**都**读进来再拼：旧壳存在时它已经是全集，再叠药丸会
+     * 把同一个数字数两遍（`percents` 变多，上下文占比会取错那个百分数）。
+     */
+    function statsText (doc) {
+      const legacy = doc.querySelector('[data-composer-stats]')
+      if (legacy !== null && legacy !== undefined) return legacy.textContent ?? ''
+      const parts = []
+      for (const el of doc.querySelectorAll('[data-composer-stat]')) {
+        const piece = String(el.textContent ?? '').trim()
+        if (piece !== '') parts.push(piece)
+      }
+      const meter = contextMeterText(doc)
+      if (meter !== '') parts.push(meter)
+      return parts.join(' · ')
+    }
+
+    /**
+     * 上下文占比那枚环的文字（0.3.0-rc.2 的 `ContextMeter`）。
+     *
+     * 它**没有** `data-*` 锚点，只有类名（哈希会变）与 `aria-label`
+     * （`上下文已用 21%` / `21% of context used` / 其余七种语言的同一句）。
+     * 判据取「在输入区 dock 里、带百分数、且**不含**读数分隔符 `·`」——
+     * 统计药丸的 aria-label 里必带 `·`（两个读数拼成一句），上下文环只有
+     * 一个读数，所以这一条能把它们分开，且不依赖任何语言的措辞。
+     *
+     * @returns {string} 读数文字（如 `21%`），找不到时为空串
+     */
+    function contextMeterText (doc) {
+      const dock = doc.querySelector('[data-composer-dock]')
+      if (dock === null || dock === undefined) return ''
+      for (const el of dock.querySelectorAll('button[aria-label]')) {
+        const label = String(el.getAttribute('aria-label') ?? '')
+        if (!label.includes('%') || label.includes('·')) continue
+        const own = String(el.textContent ?? '').trim()
+        if (own.includes('%')) return own
+        const hit = label.match(/(\d+(?:\.\d+)?)%/)
+        if (hit !== null) return `${hit[1]}%`
+      }
+      return ''
     }
 
     /** 活跃状态集合：`sessionSince` 计时只在这两种状态下走。 */
@@ -1789,7 +1867,7 @@ window.__ModuleLoader__.load({
         // 只让「三列」带纱是不够的 —— 内容层也得透明，否则壁纸全被盖住
         // （实测中栏 153 个采样点唯一色数 = 1，纯色）。
         //
-        // 它没有语义 `data-*` 锚点（只有 `data-phase`），所以走 CSS Module
+        // 它自身只有 `data-phase`（hero / active / settling），所以先走 CSS Module
         // 反查哈希。多个模块都试：桌面端是 `ConversationRoot`，其它壳可能是
         // `ChatView` / `HeroShell`，命中即打标（`mark` 幂等）。
         for (const [mod, part] of [
@@ -1804,6 +1882,18 @@ window.__ModuleLoader__.load({
           for (const el of doc.getElementsByClassName(cls)) {
             marker.mark(el, part === 'scrollBody' || part === 'scroll' ? 'data-zf-scroll' : 'data-zf-content')
           }
+        }
+        // 语义锚点兜底（比类名哈希稳）：`conversation.header` 的 slot 出口
+        // （`data-slot="conversation.header"`）是 ConversationRoot 的子元素，
+        // 从它向上找最近的 `[data-phase]` 就是根元素本身。
+        // 0.3.0-rc.2 实测：DOM 形如
+        //   <div class="an3WzG_root" data-phase="hero">
+        //     <div data-plugin="…" data-slot="conversation.header" style="display: contents">…</div>
+        // 这条不依赖样式表标签的形态（data-path / data-plugin-css），以后外壳再换
+        // 标签属性也仍然命中 —— 与 moduleClass 互为双保险。
+        for (const outlet of doc.querySelectorAll('[data-slot="conversation.header"]')) {
+          const rootEl = typeof outlet.closest === 'function' ? outlet.closest('[data-phase]') : null
+          if (rootEl !== null) marker.mark(rootEl, 'data-zf-content')
         }
 
         // 顶栏 / 右栏开关与宽度（写 body，CSS 用属性选择器）

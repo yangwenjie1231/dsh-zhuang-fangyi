@@ -22,22 +22,84 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.dirname(HERE)
 
 /* ------------------------------------------------------------------ *
- * 真实引擎探针（Edge headless）
+ * 真实引擎探针（Chromium headless）
  * ------------------------------------------------------------------ */
 
-const EDGE_PATH = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
-/** 本机是否有 Edge。CI（Linux）没有 —— 相关断言会显式 SKIP 并计数。 */
-const EDGE_OK = fs.existsSync(EDGE_PATH)
+/**
+ * 候选浏览器，按优先级排列。
+ *
+ * ── 为什么要「候选 + 自检」而不是写死 Edge（0.13.0）──────────────────
+ *
+ * 原先写死 `msedge.exe`，判据只有「文件存在」。2026-11 本机 Edge 升到
+ * **157.0.4341.42** 后，`--headless=new --dump-dom` 变成**退出码 0、输出 0 字节**
+ * （`--print-to-pdf` / `--screenshot` 同样不产出文件；`--headless=old`、
+ * 裸 `--headless`、`--single-process`、`--disable-extensions` 全一样）。
+ * 而 `EDGE_OK` 依然是 true —— 于是 14 组真实引擎断言一起变成
+ * 「拿不到计算值」，看起来像插件坏了，其实是**探针引擎坏了**。
+ *
+ * 所以判据从「文件存在」升级为「**真的能产出 DOM**」：启动时拿一段
+ * `data:` URL 试跑，谁能输出谁上。这样：
+ *   · Edge 正常时行为与之前完全一致；
+ *   · Edge 坏掉而本机有 Chrome 时**自动降级**，真实引擎断言继续有效；
+ *   · 一个都没有时显式 SKIP 并计数（CI/Linux 路径不变）。
+ */
+const BROWSER_CANDIDATES = [
+  { name: 'edge', path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' },
+  { name: 'edge-x64', path: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe' },
+  { name: 'chrome', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
+  { name: 'chrome-x86', path: 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe' },
+  { name: 'chrome-local', path: path.join(os.homedir(), 'AppData', 'Local', 'Google', 'Chrome', 'Application', 'chrome.exe') }
+]
 
 /**
- * 跑一次 Edge headless 并把 DOM 取回来（`--dump-dom`）。
+ * 用一次极小的 `--dump-dom` 自检某个浏览器能否真正产出 DOM。
+ * 只检查「有没有输出」，不检查内容 —— 这里要判的是引擎可用性。
+ */
+function browserWorks (exe) {
+  const udd = path.join(os.tmpdir(), `zf-probe-${process.pid}-${Math.random().toString(36).slice(2, 10)}`)
+  try {
+    const out = execFileSync(exe, [
+      '--headless=new', '--disable-gpu', '--no-sandbox',
+      `--user-data-dir=${udd}`, '--virtual-time-budget=800', '--dump-dom',
+      'data:text/html,<title>zf-probe</title><p>ok</p>'
+    ], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 })
+    return typeof out === 'string' && out.includes('zf-probe')
+  } catch {
+    return false
+  } finally {
+    try { fs.rmSync(udd, { recursive: true, force: true }) } catch { /* 已清理 */ }
+  }
+}
+
+/** 实际可用的引擎（自检通过的第一个候选）。 */
+let ENGINE_PATH = null
+let ENGINE_NAME = null
+for (const c of BROWSER_CANDIDATES) {
+  if (!fs.existsSync(c.path)) continue
+  if (browserWorks(c.path)) { ENGINE_PATH = c.path; ENGINE_NAME = c.name; break }
+}
+/** 是否可用真实引擎。CI（Linux）没有 —— 相关断言显式 SKIP 并计数。 */
+const EDGE_OK = ENGINE_PATH !== null
+/**
+ * 兼容别名：套件里有 14 处 `const EDGE = EDGE_PATH` 的局部取值
+ * （早期把它们逐个改掉容易漏，漏掉的那处会 `ReferenceError` 并被
+ *  `try` 吞成「探针坏了」）。这里保留同名常量，值就是选中引擎的路径。
+ */
+const EDGE_PATH = ENGINE_PATH
+if (ENGINE_NAME !== null && ENGINE_NAME !== 'edge') {
+  // 显式说明降级，避免「明明写了 Edge、实际跑的是 Chrome」这种无声偏差
+  console.log(`[探针] 默认引擎不可用，改用 ${ENGINE_NAME}：${ENGINE_PATH}\n`)
+}
+
+/**
+ * 跑一次 headless 浏览器并把 DOM 取回来（`--dump-dom`）。
  *
  * ── 为什么必须传 `--user-data-dir`（0.10.0，实测提速 15 倍）───────────
  *
- * 不指定时 Edge 用**默认 profile**，而开发机上通常已经开着浏览器
- * （实测本机有 20+ 个 msedge 进程）：新起的 headless 实例要等默认 profile
+ * 不指定时浏览器用**默认 profile**，而开发机上通常已经开着浏览器
+ * （实测本机有 20+ 个进程）：新起的 headless 实例要等默认 profile
  * 的锁，**单次往返 16.1 秒**；给它一个独立临时目录后 **1.07 秒**。
- * 套件里有 14 次调用，这一项就占掉约 224 秒 —— 实测改前 231 秒、
+ * 套件里有 15 次调用，这一项就占掉约 224 秒 —— 实测改前 231 秒、
  * 改后约 110 秒。
  *
  * ⚠️ 每个探针**必须用各自独立的目录**：共用同一个目录时多个实例仍会
@@ -59,11 +121,15 @@ function edgeDump (file, opts = {}) {
   args.push(`--virtual-time-budget=${opts.budget ?? 1500}`, '--dump-dom',
     `file:///${file.replace(/\\/g, '/')}`)
   try {
-    return execFileSync(EDGE_PATH, args, {
+    const out = execFileSync(ENGINE_PATH, args, {
       encoding: 'utf8',
       maxBuffer: opts.maxBuffer ?? 32 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 60000
     })
+    // 引擎可能「成功退出但没输出」（Edge 157 就是这样）—— 空输出按失败处理，
+    // 否则调用方会拿到 '' 并当成合法的空 DOM，产生更难查的假象。
+    return typeof out === 'string' && out.length > 0 ? out : null
   } catch {
     return null
   } finally {
@@ -89,7 +155,7 @@ class El {
     this.attrs = new Map()
     this.props = new Map()
     this.children = []
-    this.textContent = ''
+    this._text = ''
     this.parentNode = null
     this.isConnected = false
     this.dataset = {}
@@ -99,6 +165,21 @@ class El {
     this.listeners = new Map()
     this._className = ''
   }
+
+  /**
+   * 真实 DOM 的 `textContent` 是**整棵子树**的文字。
+   *
+   * 桩最早只是普通字段，于是「文字挂子元素上」的读取路径在测试里永远拿到空串 ——
+   * 0.3.0-rc.2 的统计药丸（`<span data-composer-stat><button>2 轮 56 步·17 tok/s</button></span>`）
+   * 正好是这种形状，`readStats` 读到全 `—`，看起来像插件坏了，其实是桩太薄。
+   * 这里按真实语义聚合，避免再写出「只有叶子才有文字」的假断言。
+   */
+  get textContent () {
+    if (this.children.length === 0) return this._text
+    return this._text + this.children.map(c => c.textContent).join('')
+  }
+
+  set textContent (v) { this._text = String(v) }
 
   // className 必须同时反映到 `class` 属性上：外壳定位靠
   // `[class*="_frame"]` 这类选择器读的是属性，只设 JS 属性匹配不到。
@@ -238,6 +319,11 @@ function matches (node, sel) {
     // 去掉 `style` 前缀后剩下的是完整的 `[...]`，不要再多切一层 ——
     // 早先写成 slice(5, -1) 把结尾的 `]` 也切掉了，导致永远匹配不上。
     return node.tagName === 'STYLE' && matches(node, sel.slice('style'.length))
+  }
+  // `tag[attr]`（0.3.0-rc.2 的上下文环是 `button[aria-label]`，没有 data-* 锚点）
+  const tagAttr = /^([a-z]+)(\[.+\])$/.exec(sel)
+  if (tagAttr !== null) {
+    return node.tagName === tagAttr[1].toUpperCase() && matches(node, tagAttr[2])
   }
   return node.tagName === sel.toUpperCase()
 }
@@ -1588,6 +1674,92 @@ function shellDom (opts = {}) {
     !convRoot.hasAttribute('data-zf-content') && !convScroll.hasAttribute('data-zf-scroll'))
 }
 
+// 用例 28b：DSH ≥0.2.2-rc.2 的样式表形态 —— 标签只有 data-plugin + data-path
+//
+// 0.3.0-rc.2 实测：renderer 的 DocumentStyles 安装的标签形如
+//   <style data-plugin="@deepseek-ai/dsh-client-ui-conversation"
+//          data-path="src/client/skeleton/ConversationRoot.module.css">
+// **没有 data-plugin-css**。旧代码只认 data-plugin-css → 永远返回 null →
+// 中栏根元素打不上 data-zf-content → 壁纸被 ConversationRoot 的 bg-base 盖住。
+{
+  console.log('\n--- 0.3.0-rc.2 样式表形态（data-plugin / data-path）---')
+  const mod = SHARED_MOD
+  const { document, head } = makeDom()
+  const style = new El('style')
+  style.setAttribute('data-plugin', '@deepseek-ai/dsh-client-ui-conversation')
+  style.setAttribute('data-path', 'src/client/skeleton/ConversationRoot.module.css')
+  style.textContent = '.an3WzG_root{background:var(--dsw-alias-bg-base);display:flex}' +
+    '.an3WzG_scrollBody{overflow:auto}'
+  head.appendChild(style)
+  ok('新形态标签上确实没有 data-plugin-css', style.getAttribute('data-plugin-css') === null)
+
+  const mc = mod.__test.makeModuleClass(document)
+  ok('data-path 形态反查到 ConversationRoot.root（an3WzG_root）',
+    mc('ConversationRoot', 'root') === 'an3WzG_root', String(mc('ConversationRoot', 'root')))
+  ok('data-path 形态反查到 ConversationRoot.scrollBody',
+    mc('ConversationRoot', 'scrollBody') === 'an3WzG_scrollBody', String(mc('ConversationRoot', 'scrollBody')))
+  ok('新形态下缺失模块仍返回 null', mc('ChatView', 'root') === null)
+
+  // 向后兼容：旧 DSH（≤0.2.2-rc.1）的 data-plugin-css 形态仍然能反查
+  const legacy = new El('style')
+  legacy.setAttribute('data-plugin-css', '@deepseek-ai/dsh-client-ui-layout/AppFrame.module.css')
+  legacy.textContent = '.BynINW_frame{display:grid}'
+  head.appendChild(legacy)
+  const mc2 = mod.__test.makeModuleClass(document)
+  ok('旧形态 data-plugin-css 仍能反查（向后兼容）',
+    mc2('AppFrame', 'frame') === 'BynINW_frame', String(mc2('AppFrame', 'frame')))
+}
+
+// 用例 28c：mountSkin 在 0.3.0-rc.2 的 DOM 结构上真的把 data-zf-content 打上
+//
+// 复刻用户贴的实测 DOM：
+//   <div class="an3WzG_root" data-phase="hero">
+//     <div data-plugin="…" data-slot="conversation.header" style="display: contents">…</div>
+//   </div>
+// 并且**刻意不提供任何样式表标签** —— 验证语义锚点兜底（data-slot → data-phase）
+// 不依赖类名哈希，也不依赖样式表标签属性。
+{
+  console.log('\n--- mountSkin：0.3.0-rc.2 的 ConversationRoot 打标 ---')
+  const h = makeHarness(
+    { settings: { ...baseSettings } },
+    { themes, presets: ['zhuang', 'burst', 'cyan', 'wine'], overrides, roles }
+  )
+  const frame = new El('div'); frame.className = 'an3WzG_frame'
+  frame.setAttribute('data-rightbar-collapsed', '')
+  const sidebar = new El('div'); sidebar.className = 'an3WzG_sidebarCol'
+  const center = new El('div'); center.className = 'an3WzG_centerCol'
+  const rightbar = new El('div'); rightbar.className = 'an3WzG_rightbarCol'
+  const convRoot = new El('div'); convRoot.className = 'an3WzG_root'
+  convRoot.setAttribute('data-phase', 'hero')
+  const headerOutlet = new El('div')
+  headerOutlet.setAttribute('data-plugin', '@deepseek-ai/dsh-client-ui-conversation')
+  headerOutlet.setAttribute('data-slot', 'conversation.header')
+  const header = new El('header'); header.className = 'an3WzG_header an3WzG_headerBlank'
+  headerOutlet.appendChild(header)
+  convRoot.appendChild(headerOutlet)
+  center.appendChild(convRoot)
+  frame.append(sidebar, center, rightbar)
+  h.dom.body.appendChild(frame)
+
+  globalThis.document = h.dom.document
+  globalThis.fetch = h.fetchImpl
+  const { module } = loadClientBundle()
+  module.apply(h.ctx)
+  await new Promise(r => setTimeout(r, 30))
+  const skin = module.__test.state.skin
+  ok('mountSkin 运行时已建立', skin !== null && skin !== undefined)
+  skin.refresh()
+  ok('ConversationRoot 根打了 data-zf-content（壁纸不再被盖住）',
+    convRoot.hasAttribute('data-zf-content'))
+  ok('三列照常打标',
+    frame.hasAttribute('data-zf-frame') && sidebar.hasAttribute('data-zf-sidebar') &&
+    center.hasAttribute('data-zf-center'))
+  ok('header 自己不被误打 content（只有根需要透明）',
+    !header.hasAttribute('data-zf-content') && !headerOutlet.hasAttribute('data-zf-content'))
+  skin.dispose()
+  ok('dispose 后 data-zf-content 被还原', !convRoot.hasAttribute('data-zf-content'))
+}
+
 // 用例 29：CSS 含中栏内容透明规则（壁纸可见性的关键）
 {
   console.log('\n--- 中栏透明规则 ---')
@@ -2229,6 +2401,54 @@ function shellDom (opts = {}) {
   ok('error 优先于 stopped',
     mod.__test.readSessionState(
       shellDom({ kinds: ['user', 'turn-error'], stopped: true }).document) === 'error')
+
+  // 2b) 0.3.0-rc.2 的读数布局：`[data-composer-stat]` 药丸 × N + 上下文环
+  //
+  // 新壳（dsh-client-ui-chat 的 StatsPills）把六个读数拆成多个药丸，上下文占比
+  // 挪到独立的 ContextMeter（`[data-composer-dock]` 里的 `button[aria-label]`）。
+  // `data-composer-stats` 在新壳里**零命中** —— 只读旧锚点的话，六格读数会全部
+  // 回落成 `—`（而宿主 SSE 推送恰好覆盖 5 格，所以只有「上下文占比」这一格
+  // 会静默变成 `—`，最容易被忽略）。
+  {
+    const { document, body } = makeDom()
+    const dock = new El('div')
+    dock.setAttribute('data-composer-dock', '')
+    body.appendChild(dock)
+    // 统计药丸：aria-label 是两个读数拼成的一句（含 `·`）
+    for (const [stat, label, own] of [
+      ['activity', '2 轮 56 步 · 17 tok/s', '2 轮 56 步·17 tok/s'],
+      ['usage', '5.8M tok · 缓存命中 78%', '5.8M tok·缓存命中 78%']
+    ]) {
+      const pill = new El('span')
+      pill.setAttribute('data-composer-stat', stat)
+      const btn = new El('button')
+      btn.setAttribute('aria-label', label)
+      btn.textContent = own
+      pill.appendChild(btn)
+      dock.appendChild(pill)
+    }
+    // 上下文环：只有一个百分数，且 aria-label 里**没有** `·`
+    const meterBtn = new El('button')
+    meterBtn.setAttribute('aria-label', '上下文已用 21%')
+    meterBtn.textContent = '21%'
+    dock.appendChild(meterBtn)
+
+    const r = mod.__test.readStats(document)
+    ok('新壳：轮/步从药丸读出', r.turns === '2' && r.steps === '56', JSON.stringify(r))
+    ok('新壳：tok/s 从药丸读出', r.rate === '17', r.rate)
+    ok('新壳：token 总量从药丸读出', r.tokens === '5.8M', r.tokens)
+    ok('新壳：缓存命中从药丸读出', r.cache === '78%', r.cache)
+    ok('新壳：上下文占比从环读出（旧锚点不存在时不再回落 —）', r.context === '21%', r.context)
+
+    // 反向：英文环（`21% of context used`）同样能读
+    meterBtn.setAttribute('aria-label', '21% of context used')
+    ok('新壳：英文 aria-label 也读得到', mod.__test.readStats(document).context === '21%')
+
+    // 反向：药丸的 aria-label 里带 `·`，不能被当成上下文环
+    meterBtn.remove()
+    ok('新壳：缺上下文环时 context 回落 —（不把药丸百分数当上下文）',
+      mod.__test.readStats(document).context === '—')
+  }
 
   // 3) formatElapsed
   ok('0ms → 00:00', mod.__test.formatElapsed(0) === '00:00')
@@ -5598,10 +5818,47 @@ document.title = JSON.stringify(W.map(function (w) {
     flat.includes('[data-code-block-content][class*="_add_"]') ||
     flat.includes('[data-code-block-content] [class*="_add_"]'),
     '应含 [data-code-block-content] 与 _add_/_del_')
-  ok('增/删/上下文行的文字色都拉回 label-primary',
-    /\[class\*="_add_"\],[^{]*\[class\*="_del_"\],[^{]*\[class\*="_context_"\]\{color:var\(--dsw-alias-label-primary\)/.test(flat))
+  // 0.3.0-rc.2：diff 独立成 `DiffBlock`（根元素 `data-diff=""`），行类名从
+  // `_add_17vb8_48` 变成 `VIGPSq_add` —— `[class*="_add_"]`（带尾下划线）
+  // **匹配不到**，必须同时写 `[class*="_add"]`。少写这一条，新壳里 diff 行
+  // 又回到「绿字压绿底」，而这恰恰是当初要修的那个问题。
+  ok('按新壳语义锚点定位 diff 行（data-diff）',
+    flat.includes('[data-diff][class*="_add"]') ||
+    flat.includes('[data-diff] [class*="_add"]'),
+    '应含 [data-diff] 与 [class*="_add"]（无尾下划线）')
+  //
+  // ⚠️ 这两条**不能**按「选择器相邻」写正则：两代壳各写一组选择器后，
+  // 组与组之间会插进别的选择器，那种正则只是在数顺序，不是在验行为。
+  // 改成「逐条选择器取出它所在的规则块，再看块里有没有 label-primary」。
+  const ruleFor = sel => {
+    const at = flat.indexOf(sel)
+    if (at < 0) return ''
+    const open = flat.indexOf('{', at)
+    const close = flat.indexOf('}', open)
+    return open < 0 || close < 0 ? '' : flat.slice(open + 1, close)
+  }
+  const rowSelectors = [
+    '[data-code-block-content][class*="_add_"]',
+    '[data-code-block-content][class*="_del_"]',
+    '[data-code-block-content][class*="_context_"]',
+    '[data-diff][class*="_add"]',
+    '[data-diff][class*="_del"]',
+    '[data-diff][class*="_context"]'
+  ]
+  const missingRow = rowSelectors.filter(sel =>
+    !ruleFor(sel).includes('color:var(--dsw-alias-label-primary)'))
+  ok('增/删/上下文行的文字色都拉回 label-primary（两代锚点各 3 条）',
+    missingRow.length === 0, `未覆盖：${missingRow.join(', ')}`)
+  const shikiSelectors = [
+    '[data-code-block-content][class*="_add_"][class*="shiki"]',
+    '[data-code-block-content][class*="_del_"][class*="shiki"]',
+    '[data-diff][class*="_add"][class*="shiki"]',
+    '[data-diff][class*="_del"][class*="shiki"]'
+  ]
+  const missingShiki = shikiSelectors.filter(sel =>
+    !ruleFor(sel).includes('color:var(--dsw-alias-label-primary)'))
   ok('行内语法高亮色也退回前景色（浅底上会糊成一片）',
-    /\[class\*="_add_"\]\[class\*="shiki"\],[^{]*\[class\*="_del_"\]\[class\*="shiki"\]\{color:var\(--dsw-alias-label-primary\)/.test(flat))
+    missingShiki.length === 0, `未覆盖：${missingShiki.join(', ')}`)
   ok('**没有**猜错的类名（第一版写的 [class*="code-diff"] 一条都命中不了）',
     !css.includes('[class*="code-diff"]') && !css.includes('[class*="file-diff"]'),
     '真实本地名是 add / del / context')

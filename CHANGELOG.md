@@ -10,6 +10,72 @@
 
 ---
 
+## [0.13.0] - 2026-12-15
+
+**适配 DSH 0.3.0-rc.2**：中栏壁纸被纯色盖住、上下文占比读数恒为 `—`、
+diff 行又变回「绿字压绿底」。三处都是**同一条判据过期**：外壳换了标识，
+而插件还在按旧标识找东西 —— 功能「看起来还在」，实际读的是空集。
+
+### 修复
+
+- **中栏背景盖住壁纸（用户反馈的那块纯黑）**。`ConversationRoot` 的根元素
+  自己铺 `background: var(--dsw-alias-bg-base)`，插件靠给它打
+  `data-zf-content` 让样式表把它透明掉。定位走的是「读外壳 CSS Module 的
+  样式标签、正则取真实类名」，而**标签属性在 0.2.2-rc.2 换过一次**：
+
+  ```html
+  <!-- ≤0.2.2-rc.1 --> <style data-plugin-css="<包名>/ConversationRoot.module.css">
+  <!-- ≥0.2.2-rc.2 --> <style data-plugin="<包名>" data-path="src/client/skeleton/ConversationRoot.module.css">
+  ```
+
+  全安装搜 `data-plugin-css` **零命中**，`makeModuleClass` 永远返回 null →
+  打标一步都没跑 → 中栏是纯色。截图取色实测：中栏采样点
+  `rgb(22,21,21)`，正是 `sand` 预设暗色档的 `--dsw-alias-bg-base`（`#161515`）。
+
+  三处修法，互为保险：
+  1. 反查同时认 `style[data-path$="/<模块>.module.css"]`（新）与
+     `style[data-plugin-css$="/<模块>.module.css"]`（旧）；
+  2. 加一条**语义锚点**兜底：`[data-slot="conversation.header"]` 的
+     `closest('[data-phase]')` 就是根元素本身 —— 不依赖样式表标签形态；
+  3. 测试补两组：`data-path` 形态的反查、以及「没有任何样式标签时靠语义锚点
+     也能打上 `data-zf-content`」。
+
+- **上下文占比恒为 `—`**。新壳把底部统计行拆成了药丸：
+  `[data-composer-stats]` **零命中**，改由
+  `conversation.composer.dock` 里的 `[data-composer-stat="activity|usage"]`
+  各显示一部分，上下文占比移到独立的 `ContextMeter`（`button[aria-label]`，
+  无 `data-*` 锚点）。
+
+  最隐蔽的地方：宿主 SSE 推送恰好覆盖其余五格，所以界面上只有「上下文」
+  一格悄悄变成 `—`，看起来像偶发。现在 `readStats` 先读旧锚点、没有再拼
+  药丸 + 上下文环（判据：环的 `aria-label` 只有一个百分数、不含读数分隔符
+  `·`，不依赖任何语言的措辞）。
+
+- **diff 行又变回「绿字压绿底」**。0.3.0 把 diff 独立成 `DiffBlock`，根元素
+  带 `data-diff`，行类名从 `_add_17vb8_48` 变成 `VIGPSq_add` ——
+  `[class*="_add_"]`（带尾下划线）**匹配不到**。补 `[data-diff] [class*="_add"]`
+  一组（无尾下划线），两代壳同时覆盖。
+
+### 变更
+
+- `dsh.engines.dsh` 仍为 `>=0.2.0-rc.2`（0.3.0-rc.2 满足），
+  `dshWorkshop.compatibility.dshVersions` 增列 `0.3.0-rc.2`（实测过的版本才写）。
+- 文档与注释里的「桌面 0.2.0-rc.2 / Web 0.1.0-rc.7」双壳描述更新为
+  「0.3.0-rc.2 单壳（`AppFrame` 三列名未变）+ 旧壳兼容」。
+
+### 测试
+
+- 无头测试 **1265 → 1283 项**。新增：`data-path` 反查、语义锚点打标、
+  新壳统计药丸与上下文环解析、`data-diff` 选择器覆盖。
+- 顺带修了桩的两处**假通过**：
+  1. `El.textContent` 原先只是普通字段，**不含子节点文字** ——
+     新壳把读数挂在子元素里，于是「读得到」这件事在桩里根本测不出来；
+     改为按真实 DOM 语义聚合（`_text` + 子树）。
+  2. diff 的两条断言原先按「选择器相邻」写正则，两代选择器一合并就变成
+     **在数顺序而不是在验行为**；改成「逐条选择器取出所在规则块再看颜色」。
+
+---
+
 ## [0.12.1] - 2026-10-09
 
 **修复观测栏「主题」一组的显示**：后 4 套预设没有色块、浅色下色块几乎看不见、
