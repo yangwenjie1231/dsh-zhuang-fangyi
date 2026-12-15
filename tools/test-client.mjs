@@ -1754,10 +1754,105 @@ function shellDom (opts = {}) {
   ok('三列照常打标',
     frame.hasAttribute('data-zf-frame') && sidebar.hasAttribute('data-zf-sidebar') &&
     center.hasAttribute('data-zf-center'))
-  ok('header 自己不被误打 content（只有根需要透明）',
-    !header.hasAttribute('data-zf-content') && !headerOutlet.hasAttribute('data-zf-content'))
-  skin.dispose()
-  ok('dispose 后 data-zf-content 被还原', !convRoot.hasAttribute('data-zf-content'))
+    ok('header 自己不被误打 content（只有根需要透明）',
+      !header.hasAttribute('data-zf-content') && !headerOutlet.hasAttribute('data-zf-content'))
+    skin.dispose()
+    ok('dispose 后 data-zf-content 被还原', !convRoot.hasAttribute('data-zf-content'))
+  }
+
+  // 用例 28e：滚动区也走语义锚点（`[data-conversation-scroll]`），不依赖类名反查
+  {
+    console.log('\n--- mountSkin：滚动区语义锚点 ---')
+    const h = makeHarness(
+      { settings: { ...baseSettings } },
+      { themes, presets: ['zhuang', 'burst', 'cyan', 'wine'], overrides, roles }
+    )
+    const frame = new El('div'); frame.className = 'an3WzG_frame'
+    frame.setAttribute('data-rightbar-collapsed', '')
+    const center = new El('div'); center.className = 'an3WzG_centerCol'
+    const convRoot = new El('div'); convRoot.className = 'an3WzG_root'
+    convRoot.setAttribute('data-phase', 'active')
+    // 真实 DOM 里根元素下一定有 header 出口 —— 根元素的语义兜底就靠它。
+    const headerOutlet = new El('div')
+    headerOutlet.setAttribute('data-slot', 'conversation.header')
+    convRoot.appendChild(headerOutlet)
+    // 官方结构：滚动区带 data-conversation-scroll（0.3.0-rc.2 实测）
+    const scroll = new El('div'); scroll.className = 'an3WzG_scrollBody'
+    scroll.setAttribute('data-conversation-scroll', '')
+    convRoot.appendChild(scroll)
+    center.appendChild(convRoot)
+    frame.append(center)
+    h.dom.body.appendChild(frame)
+
+    globalThis.document = h.dom.document
+    globalThis.fetch = h.fetchImpl
+    const { module } = loadClientBundle()
+    module.apply(h.ctx)
+    await new Promise(r => setTimeout(r, 30))
+    const skin = module.__test.state.skin
+    skin.refresh()
+    // 关键：**没有任何样式表标签**，类名反查必然返回 null，
+    // 只有语义锚点这条路能打上标。
+    ok('滚动区靠 data-conversation-scroll 打上 data-zf-scroll',
+      scroll.hasAttribute('data-zf-scroll'))
+    ok('根元素同时打上 data-zf-content', convRoot.hasAttribute('data-zf-content'))
+    skin.dispose()
+    ok('dispose 后 data-zf-scroll 被还原', !scroll.hasAttribute('data-zf-scroll'))
+  }
+
+// 用例 28d：样式表里引用的每个 `data-zf-*` 锚点，都必须**真的有代码写它**
+//
+// 起因是一个真实缺陷（0.13.0 修）：气泡规则写的是
+//   body[data-zf-avatar] [data-chat-flow-kind="user"] [data-zf-bubble]
+// 而全仓库**没有任何地方写过 `data-zf-bubble`** —— 那三条声明从来没生效过。
+//
+// 这类「自己发明的锚点、自己又没打」的选择器最难发现：
+//   · 不报错、不崩、控制台干净；
+//   · 不像 `[class*="…"]` 那样有「可能命中不了」的嫌疑可查；
+//   · 用户看到的正常样式来自官方，于是「看起来没问题」。
+//
+// 判据：`data-zf-*` 只有两种合法来源 —— 客户端 `marker.mark/set` 写，或者
+// 宿主 `structureCss()` 之外的代码里显式 setAttribute。这里用「源码里出现过
+// 该属性名」做近似，并把**只被 CSS 引用、从未被写**的那些点出来。
+{
+  console.log('\n--- 自定义锚点不得只被引用、不被写入 ---')
+  const { structureCss } = await import('../index.js')
+  const css = structureCss()
+  const clientSrc = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
+  const indexSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8')
+
+  // CSS 里引用的全部 data-zf-* 属性
+  const referenced = new Set([...css.matchAll(/\[(data-zf-[a-z-]+)/g)].map(m => m[1]))
+  ok('样式表引用了若干 data-zf-* 锚点', referenced.size >= 10, String(referenced.size))
+
+  /**
+   * 「被写入」的判据：属性名出现在 **client.js** 里（打标器只在那里），
+   * 且不是出现在注释里。`structureCss()` 自己的产物不算 —— 那正是「引用」。
+   */
+  const writeSources = clientSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+
+  const orphans = [...referenced].filter(attr => !writeSources.includes(attr))
+  ok('每个 data-zf-* 锚点都有代码写入（没有「只引用不写入」的死选择器）',
+    orphans.length === 0,
+    `只被引用、无人写入：${orphans.join(', ')}`)
+
+  // 反向验证：`data-zf-bubble` 是刚修掉的那个死锚点，不得复活。
+  //
+  // ⚠️ 判据要**去掉注释**：index.js 里留着一段说明（记下「自己发明的锚点、
+  // 自己又没打」这个坑），注释里出现属性名是**好事**，不该判失败。
+  // 只检查真正的代码行，否则这条断言会逼着人删掉踩坑记录。
+  const stripComments = s => s
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+  ok('已废弃的 data-zf-bubble 未复活（改为官方 data-message-bubble）',
+    !stripComments(indexSrc).includes('data-zf-bubble') &&
+    !stripComments(clientSrc).includes('data-zf-bubble'))
+  // 气泡规则改用官方语义锚点
+  ok('气泡规则用官方 data-message-bubble 锚点',
+    css.includes('[data-chat-flow-kind="user"] [data-message-bubble]'),
+    '应为 [data-chat-flow-kind="user"] [data-message-bubble]')
 }
 
 // 用例 29：CSS 含中栏内容透明规则（壁纸可见性的关键）
@@ -3161,6 +3256,31 @@ function shellDom (opts = {}) {
     .filter(n => !wl.has(n))
   ok('白名单覆盖全部发射的 alias（防「前缀写错静默失效」）',
     notListed.length === 0, notListed.join(', '))
+
+  // 焦点环：**两代 token 名都必须发射**（0.3.0-rc.2 实测）
+  //
+  // 官方 focus.css 的写法变过一次：
+  //   ≤0.2.3  outline-color: var(--dsw-alias-focus-ring-color, …)   ← 外壳没定义，插件补
+  //   0.3.0   outline-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))
+  //
+  // 新壳**去掉了 alias 前缀**，且回退值是 business-primary —— 只写旧名的话，
+  // 键盘导航时的焦点环会静默回落到官方蓝，主题色完全不生效：不报错、不崩，
+  // 只是「看着不太对」，是最难发现的那类失效。
+  for (const scheme of ['light', 'dark']) {
+    const t = pal.buildTokens('zhuang')[scheme]
+    ok(`${scheme}：焦点环发射旧名 --dsw-alias-focus-ring-color`,
+      typeof t['--dsw-alias-focus-ring-color'] === 'string' &&
+      t['--dsw-alias-focus-ring-color'] !== '',
+      String(t['--dsw-alias-focus-ring-color']))
+    ok(`${scheme}：焦点环发射新名 --dsw-focus-ring-color（无 alias 前缀）`,
+      typeof t['--dsw-focus-ring-color'] === 'string' && t['--dsw-focus-ring-color'] !== '',
+      String(t['--dsw-focus-ring-color']))
+    ok(`${scheme}：两个名字同色（不是各算一套）`,
+      t['--dsw-focus-ring-color'] === t['--dsw-alias-focus-ring-color'],
+      `${t['--dsw-focus-ring-color']} vs ${t['--dsw-alias-focus-ring-color']}`)
+  }
+  ok('新名进 contrast.js 白名单（否则结构检查会报「外壳不认识」）',
+    csrc.includes("'--dsw-focus-ring-color'"))
 }
 // 用例 56：材质深度（风格预设的第三个维度）
 //

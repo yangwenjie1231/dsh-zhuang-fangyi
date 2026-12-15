@@ -1895,6 +1895,12 @@ window.__ModuleLoader__.load({
           const rootEl = typeof outlet.closest === 'function' ? outlet.closest('[data-phase]') : null
           if (rootEl !== null) marker.mark(rootEl, 'data-zf-content')
         }
+        // 滚动容器同理：`[data-conversation-scroll]` 是官方给滚动区打的语义锚点
+        // （0.3.0-rc.2 实测，`ConversationContent` 的 `css.scrollBody` 上），
+        // 比类名反查稳。它也自己铺底，不透明就会盖住壁纸。
+        for (const el of doc.querySelectorAll('[data-conversation-scroll]')) {
+          marker.mark(el, 'data-zf-scroll')
+        }
 
         // 顶栏 / 右栏开关与宽度（写 body，CSS 用属性选择器）
         //

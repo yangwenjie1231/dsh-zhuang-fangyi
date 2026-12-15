@@ -1482,11 +1482,24 @@ export function structureCss () {
      */
     ...fontCss().split('\n'),
 
-    // 用户气泡：细边框 + 圆角，去阴影
-    'body[data-zf-avatar] [data-chat-flow-kind="user"] [data-zf-bubble],',
-    'body[data-zf-avatar] [data-chat-flow-kind="steering"] [data-zf-bubble]{',
-    '  border:1px solid var(--dsw-alias-border-l1);border-radius:12px;box-shadow:none;',
-    '}',
+     /* 用户气泡：细边框 + 圆角，去阴影。
+      *
+      * ⚠️ 这条规则**曾经是死的**（0.13.0 修）：选择器写的是 `[data-zf-bubble]`，
+      * 但全仓库**没有任何地方写过这个属性** —— 客户端没写、外壳也没有。
+      * `[class*="…"]` 那类模糊兜底至少有「命中不了」的嫌疑可查，而这种
+      * 「自己发明的锚点、自己又没打」的选择器连查都无从查起：它永远不报错，
+      * 只是那三条声明从来没生效过（用户看到的圆角气泡其实来自官方）。
+      *
+      * 改用**官方语义锚点**（0.3.0-rc.2 实测，`dsh-client-ui-primitives` 的
+      * `UserMessageBubble` 打的）：
+      *   <div data-message-bubble="" data-text-interaction-source="">…</div>
+      * 旧壳没有这个属性，那就什么都不改 —— 与「命中不了就交给官方」的
+      * 一贯做法一致，不会把气泡样式改坏。
+      */
+     'body[data-zf-avatar] [data-chat-flow-kind="user"] [data-message-bubble],',
+     'body[data-zf-avatar] [data-chat-flow-kind="steering"] [data-message-bubble]{',
+     '  border:1px solid var(--dsw-alias-border-l1);border-radius:12px;box-shadow:none;',
+     '}',
     // 输入框：圆角 + 柔和投影
     'body[data-zf-avatar] [data-composer-card]{',
     '  border-radius:14px;',

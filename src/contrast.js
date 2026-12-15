@@ -80,8 +80,12 @@ const SHELL_TOKENS = new Set([
     'specific-sidebar-fill', 'specific-sidebar-nav-item-active',
     'specific-sidebar-nav-item-active-accent', 'specific-sidebar-nav-item-hover', 'specific-tip'
   ].map((s) => `--dsw-${s}`),
-  // 外壳未定义、由本插件补上的 token（新增而非覆盖）
-  '--dsw-alias-focus-ring-color'
+  // 焦点环：外壳两代用了两个名字，本插件**两个都发射**（见 palette.js 的说明）。
+  //   ≤0.2.3  外壳自己没定义，读 `--dsw-alias-focus-ring-color`（本插件补上）
+  //   0.3.0   外壳读 `--dsw-focus-ring-color`（无 alias 前缀），回退到 business-primary
+  // 只认其中一个的话，另一个时代的焦点环会静默回落到官方回退色。
+  '--dsw-alias-focus-ring-color',
+  '--dsw-focus-ring-color'
 ])
 
 /** 断言项：[说明, 前景 token 短名, 背景 token 短名, 阈值] */

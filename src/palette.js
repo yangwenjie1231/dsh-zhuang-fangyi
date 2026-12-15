@@ -1161,6 +1161,26 @@ export function buildTokens (presetId, accentHue = ACCENT_HUE_PRESET) {
   for (const [short, value] of Object.entries(deriveAliases(roles.dark))) {
     dark[tokenName(short)] = value
   }
+  /**
+   * 焦点环：**两个 token 名都发射**（0.3.0-rc.2 实测）。
+   *
+   * 官方 `focus.css` 的写法变过一次：
+   *
+   *   ≤0.2.3   `outline-color: var(--dsw-alias-focus-ring-color, …)`  ← 外壳自己没定义，
+   *                                                                    本插件补上
+   *   0.3.0    `outline-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))`
+   *
+   * 也就是说新壳的焦点环**去掉了 `alias` 前缀**，而回退值是「业务主色」——
+   * 只写旧名的话，官方焦点环会静默回落到 business-primary，主题的焦点色
+   * 在键盘导航时完全不生效（不报错、不崩，只是「看着不太对」，最难发现）。
+   *
+   * 两个都发射的成本只是一个变量；旧壳读旧名、新壳读新名，都能被主题接管。
+   * 本插件自己的 `body[data-zf-glow] :focus-visible` 规则继续读旧名（见 index.js），
+   * 所以旧名不能删。
+   */
+  for (const table of [light, dark]) {
+    table['--dsw-focus-ring-color'] = table[tokenName('focus-ring-color')]
+  }
   return { light, dark }
 }
 
